@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Float texture bit-preservation test</title>
+<meta name="claude:search" content="A WebGL2 test bench that uploads integer bit patterns into 32-bit float textures and reads them back with floatBitsToUint, to see whether the GPU, driver and shader compiler preserve denormals, infinities and NaN payloads. It runs about forty upload paths, sampling modes, precision setups and shader transforms that tempt compiler optimizations, then reports mismatches by value class. It also includes a range sweep over any span of the 32-bit space and a copyable plain-text report.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0a2540;--ink:#f4f8fc;--mut:#a9bfd6;--line:#23476b;--sky:#8fd3ff;--pink:#ff5c8a;--ok:#5fe0a0;--warn:#ffc46b;--panel:#0e2f50;--code:#081d33}
+:root[data-theme=light]{color-scheme:light;--bg:#f3f8fd;--ink:#0a2540;--mut:#4a6580;--line:#cddcea;--sky:#0b6fb0;--pink:#d4245a;--ok:#13865a;--warn:#a35d00;--panel:#ffffff;--code:#e8f0f8}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+pre,.scroll{overflow-x:auto}code,pre,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}code{overflow-wrap:anywhere}
+main{max-width:1240px;margin:0 auto;padding:24px 16px 64px}
+button,select,input{font:inherit;font-size:16px;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:8px 14px}
+button{cursor:pointer;font-weight:600}button.primary{background:var(--pink);border-color:var(--pink);color:#fff}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<style>
+header h1{font-weight:300;font-size:clamp(32px,5vw,52px);line-height:1.05;margin:8px 0 12px}
+header p{max-width:70ch;color:var(--mut);margin:0 0 8px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:20px 0}
+#status{color:var(--sky)}
+.chk{display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer}.chk input{width:22px;height:22px;min-height:0;accent-color:var(--pink)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mut)}
+.legend b{color:var(--ink);font-weight:600}
+</style>
+<header>
+<h1>Do integer bits survive a trip through a 32F texture?</h1>
+<p>Each test uploads the same 65,536 bit patterns as float texels and reads them back through <code>floatBitsToUint</code> into an RGBA32UI target. Any difference between input and output bits counts as a mismatch, grouped by input class and by what happened to the value.</p>
+<div class="legend">
+<span><b>denorm</b> includes every positive int from 1 to 8,388,607</span>
+<span><b>qNaN</b> includes every negative int from −1 to −4,194,304</span>
+<span><b>core</b> tests cast straight from the fetch, which is the pattern you'd ship; <b>extra</b> tests (off by default) put float ops in between</span>
+<span><b>amber</b> marks a result that is allowed or expected even under strict IEEE rules</span>
+</div>
+</header>
+<div class="bar">
+<button id="runAll" class="primary">Run tests</button>
+<label class="chk"><input type="checkbox" id="extra"> Include extra tests</label>
+<span id="status">Ready.</span>
+</div>
+
+<style>
+section{margin-top:36px}
+h2{font-weight:600;font-size:22px;margin:0 0 12px}
+.info{display:grid;grid-template-columns:minmax(0,14em) minmax(0,1fr);gap:4px 16px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;font-size:14px}
+.info dt{color:var(--mut)}.info dd{margin:0;overflow-wrap:anywhere}
+@media(max-width:600px){.info{grid-template-columns:minmax(0,1fr)}.info dd{margin-bottom:6px}}
+</style>
+<section>
+<h2>This device</h2>
+<dl class="info" id="info"></dl>
+</section>
+
+<style>
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mut);font-weight:600}
+tr.grp td{background:var(--panel);font-weight:600;color:var(--sky);padding-top:14px}
+.st{font-weight:700;white-space:nowrap}.PASS{color:var(--ok)}.FAIL,.ERROR{color:var(--pink)}.DIFFERS{color:var(--warn)}.SKIP,.PENDING{color:var(--mut)}
+details summary{cursor:pointer;color:var(--sky)}
+details ul{margin:6px 0;padding-left:18px}details pre{background:var(--code);padding:10px;border-radius:8px;max-height:320px}
+.note{color:var(--mut);font-size:13px;margin-top:2px}
+.tag{display:inline-block;font-size:12px;font-weight:600;color:var(--warn);border:1px solid var(--warn);border-radius:999px;padding:0 8px;margin-right:4px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut)}.stack td:empty{display:none}.stack tr.grp td{padding-inline-start:0}.stack tr.grp td::before{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+<section>
+<h2>Results</h2>
+<table class="stack"><thead><tr><th>Test</th><th>Result</th><th>Mismatches</th><th>Failing input classes</th><th>Details</th></tr></thead><tbody id="rows"></tbody></table>
+</section>
+
+<style>
+.sweep{display:flex;flex-wrap:wrap;gap:10px;align-items:end;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.sweep label{display:flex;flex-direction:column;gap:4px;font-size:14px;color:var(--mut)}
+.sweep input{width:9.5em}.sweep select{max-width:100%}
+progress{width:100%;height:10px;margin-top:12px;accent-color:var(--pink)}
+#sweepOut{margin-top:12px}
+</style>
+<section>
+<h2>Range sweep</h2>
+<p class="note">Runs one test over every bit pattern in a range, one million values per pass. The full 2³² range takes a few minutes on a desktop GPU and much longer on a phone.</p>
+<div class="sweep">
+<label>Test<select id="swVar"></select></label>
+<label>Preset<select id="swPreset">
+<option value="00000001-007FFFFF">Positive denormals (small ints)</option>
+<option value="80000001-807FFFFF">Negative denormals</option>
+<option value="7F800000-7FFFFFFF">+inf and positive NaNs</option>
+<option value="FF800000-FFFFFFFF">−inf and negative NaNs (small negative ints)</option>
+<option value="00000000-FFFFFFFF">Everything (2³²)</option>
+</select></label>
+<label>From (hex)<input id="swFrom" class="mono" value="00000001"></label>
+<label>To (hex, inclusive)<input id="swTo" class="mono" value="007FFFFF"></label>
+<button id="swRun" class="primary">Sweep</button>
+<button id="swStop" disabled>Stop</button>
+</div>
+<progress id="swProg" value="0" max="1"></progress>
+<div id="sweepOut" class="note">No sweep run yet.</div>
+</section>
+
+<style>
+textarea{width:100%;min-height:220px;background:var(--code);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace}
+</style>
+<section>
+<h2>Plain-text report</h2>
+<div class="bar" style="margin:0 0 10px"><button id="copy">Copy report</button><span id="copyMsg" class="note"></span></div>
+<textarea id="report" readonly>Run the tests to fill this in.</textarea>
+</section>
+</main>
+
+<script>
+{
+'use strict';
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hex = b => '0x' + (b >>> 0).toString(16).toUpperCase().padStart(8, '0');
+const SENT = 0xDEADBEEF;
+
+/* ---------- bit-level helpers ---------- */
+function cat(b) {
+  b >>>= 0; const e = (b >>> 23) & 255, m = b & 0x7FFFFF;
+  if (e === 0) return m === 0 ? (b >>> 31 ? '-0' : '+0') : 'denorm';
+  if (e === 255) return m === 0 ? 'inf' : ((m & 0x400000) ? 'qNaN' : 'sNaN');
+  return 'normal';
+}
+const CATS = ['+0', '-0', 'denorm', 'normal', 'inf', 'qNaN', 'sNaN'];
+const isNaNCat = c => c === 'qNaN' || c === 'sNaN';
+
+function f32ToF16(b, rtz) {
+  b >>>= 0; const s = (b >>> 16) & 0x8000, e = (b >>> 23) & 255, m = b & 0x7FFFFF;
+  if (e === 255) return s | 0x7C00 | (m ? (0x200 | (m >>> 13)) : 0);
+  const ne = e - 112;
+  if (ne >= 31) return rtz ? (s | 0x7BFF) : (s | 0x7C00);
+  if (ne <= 0) {
+    if (ne < -10) return s;
+    const mm = m | 0x800000, sh = 14 - ne;
+    let h = mm >>> sh;
+    if (!rtz) { const rem = mm & ((1 << sh) - 1), half = 1 << (sh - 1); if (rem > half || (rem === half && (h & 1))) h++; }
+    return s | h;
+  }
+  let h = (ne << 10) | (m >>> 13);
+  if (!rtz) { const rem = m & 0x1FFF; if (rem > 0x1000 || (rem === 0x1000 && (h & 1))) h++; }
+  return s | h;
+}
+function f16ToF32(h) {
+  const s = (h & 0x8000) << 16, e = (h >>> 10) & 31, m = h & 0x3FF;
+  if (e === 0) {
+    if (m === 0) return s >>> 0;
+    let ee = -14, mm = m; while (!(mm & 0x400)) { mm <<= 1; ee--; }
+    return (s | ((ee + 127) << 23) | ((mm & 0x3FF) << 13)) >>> 0;
+  }
+  if (e === 31) return (s | 0x7F800000 | (m << 13)) >>> 0;
+  return (s | ((e + 112) << 23) | (m << 13)) >>> 0;
+}
+function viaF16(b, rtz, ftz) { let h = f32ToF16(b, rtz); if (ftz && ((h >>> 10) & 31) === 0) h &= 0x8000; return f16ToF32(h); }
+
+function effectOf(i, o) {
+  i >>>= 0; o >>>= 0;
+  if (o === SENT) return 'not written (sentinel left in target)';
+  const ci = cat(i), co = cat(o);
+  if (ci === 'denorm' && (o & 0x7FFFFFFF) === 0) return o === ((i & 0x80000000) >>> 0) ? 'denorm → ±0 (flush to zero, sign kept)' : 'denorm → 0 (flush to zero, sign lost)';
+  if (ci === '-0' && o === 0) return '-0 → +0';
+  if (ci === 'sNaN' && o === ((i | 0x400000) >>> 0)) return 'sNaN quieted (bit 22 set, payload kept)';
+  if (isNaNCat(ci)) return isNaNCat(co) ? 'NaN → different NaN (payload/sign changed)' : `NaN → ${co}`;
+  if (ci === 'inf') return `inf → ${co}`;
+  for (const [rtz, ftz, l] of [[0, 0, 'RNE'], [1, 0, 'RTZ'], [0, 1, 'RNE, fp16 denorms flushed'], [1, 1, 'RTZ, fp16 denorms flushed']])
+    if (viaF16(i, rtz, ftz) === o) return `rounded to fp16 (${l})`;
+  if ((o & 0x7FFFFFFF) === 0) return `${ci} → ±0`;
+  if (isNaNCat(co)) return `${ci} → NaN`;
+  return `${ci} → other value`;
+}
+
+function classifyEff(i, f) {
+  const c = cat(i), nan = isNaNCat(c), inf = c === 'inf';
+  const exp = [nan ? 1 : 0, inf ? 1 : 0, nan ? 0 : 1, (c === '+0' || c === '-0') ? 1 : 0];
+  const names = ['isnan', 'isinf', 'x==x', 'x==0.0'];
+  const errs = [];
+  for (let k = 0; k < 4; k++) if (f[k] !== exp[k]) errs.push(`${names[k]} gave ${f[k] === 1 ? 'true' : f[k] === 0 ? 'false' : hex(f[k])}`);
+  return errs.length ? `${c}: ${errs.join(', ')}` : null;
+}
+
+function newStats() { return { total: 0, bad: 0, cats: {}, effects: {} }; }
+function record(st, i, eff, ex) {
+  const c = cat(i); const k = st.cats[c] || (st.cats[c] = { n: 0, bad: 0 });
+  k.n++; st.total++;
+  if (eff) { k.bad++; st.bad++; const e = st.effects[eff] || (st.effects[eff] = { n: 0, ex: [] }); e.n++; if (e.ex.length < 3) e.ex.push(ex); }
+}
+
+/* ---------- test patterns ---------- */
+function rng(seed) { let s = seed >>> 0 || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s; }; }
+function buildPatterns(N) {
+  const out = []; const push = x => out.push(x >>> 0);
+  [0, 0x80000000, 1, 2, 3, 0x80000001, 0x007FFFFF, 0x807FFFFF, 0x00800000, 0x80800000, 0x00400000,
+   0x3F800000, 0xBF800000, 0x7F7FFFFF, 0xFF7FFFFF, 0x7F800000, 0xFF800000, 0x7F800001, 0xFF800001,
+   0x7FBFFFFF, 0xFFBFFFFF, 0x7FC00000, 0xFFC00000, 0x7FC00001, 0x7FFFFFFF, 0xFFFFFFFF, 0xFFFFFFFE,
+   0x7FA00000, 0x7F812345, 0x12345678, 0xDEADBEEF, 0x0000FFFF, 0x00010000].forEach(push);
+  for (let i = 0; i < 4096; i++) push(i);
+  for (let i = 1; i <= 4096; i++) push(-i);
+  const range = (a, n) => { for (let i = 0; i < n; i++) push(a + i); };
+  range(0x007FFF00, 512); range(0x807FFF00, 256);
+  range(0x7F7FFF00, 512); range(0xFF7FFF00, 512);
+  range(0x7FBFFF00, 512); range(0x7FFFFF00, 256); range(0x80000000, 256);
+  const r = rng(0xC0FFEE);
+  while (out.length < N) {
+    const k = out.length & 3, x = r(), s = (r() & 1) << 31;
+    if (k === 0) push((s | (x & 0x7FFFFF)) || 1);
+    else if (k === 1) push(s | 0x7F800000 | ((x & 0x7FFFFF) || 1));
+    else if (k === 2) push(s | ((1 + (x % 254)) << 23) | (r() & 0x7FFFFF));
+    else push(x);
+  }
+  return Uint32Array.from(out.slice(0, N));
+}
+
+/* ---------- variants ---------- */
+const TEX_EXPR = 'texture(u_tex, gl_FragCoord.xy / u_size)';
+const RAW = [
+  /* Core: the value goes straight from the fetch into floatBitsToUint/Int. Anything that fails here
+     fails for the "immediate cast" pattern too. Extra: the value passes through float operations first. */
+  { g: 'Harness control' },
+  { id: 'ctl-uint', name: 'RGBA32UI + usampler2D texelFetch', upload: 'uint', samplerType: 'usampler2D', main: 'o = texelFetch(u_tex, p, 0);', note: 'Pure integer path. Must pass, or the harness itself is broken.' },
+
+  { g: 'Upload & sampling paths, cast immediately' },
+  { id: 'base', name: 'RGBA32F texImage2D → floatBitsToUint(texelFetch(…)) (baseline)' },
+  { id: 'int-cast', name: 'Same, via uvec4(floatBitsToInt(texelFetch(…)))', out: 'o = uvec4(floatBitsToInt($F));' },
+  { id: 'storage', name: 'texStorage2D + texSubImage2D', upload: 'storage' },
+  { id: 'pbo', name: 'Upload from PIXEL_UNPACK_BUFFER', upload: 'pbo' },
+  { id: 'r32f', name: 'R32F', channels: 1 },
+  { id: 'rg32f', name: 'RG32F', channels: 2 },
+  { id: 'rgb32f', name: 'RGB32F', channels: 3, note: 'Metal and D3D have no 3-channel 32F format, so this is usually emulated by expanding to RGBA on the CPU.' },
+  { id: 'array', name: 'TEXTURE_2D_ARRAY RGBA32F → texelFetch', upload: 'array', array: true, samplerType: 'sampler2DArray', fetch: 'texelFetch(u_tex, ivec3(p, 0), 0)' },
+  { id: 'tex-nearest', name: 'texture() with NEAREST, normalized coords', fetch: TEX_EXPR },
+  { id: 'texlod', name: 'textureLod(…, 0.0) with NEAREST', fetch: 'textureLod(u_tex, gl_FragCoord.xy / u_size, 0.0)' },
+
+  { g: 'Sampler precision (applies even with an immediate cast)' },
+  { id: 'samp-default', name: 'sampler2D with no qualifier (defaults to lowp in a fragment shader)', samplerPrec: '', expect: 'The lookup result takes the sampler’s precision. On PowerVR/Mali this can mean fp16.' },
+  { id: 'samp-mediump', name: 'mediump sampler2D', samplerPrec: 'mediump', expect: 'May legitimately be fp16.' },
+
+  { g: 'Bit tricks after the cast (the compiler may turn these back into float ops)' },
+  { id: 'bt-abs', name: 'u & 0x7FFFFFFF', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = u & 0x7FFFFFFFu;', exp: (t, c) => t[c] & 0x7FFFFFFF, note: 'Can be rewritten as fabs(x).' },
+  { id: 'bt-neg', name: 'u ^ 0x80000000', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = u ^ 0x80000000u;', exp: (t, c) => t[c] ^ 0x80000000, note: 'Can be rewritten as -x.' },
+  { id: 'bt-copysign', name: '(u & 0x7FFFFFFF) | (u.yzwx & 0x80000000)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = (u & 0x7FFFFFFFu) | (u.yzwx & 0x80000000u);', exp: (t, c) => (t[c] & 0x7FFFFFFF) | (t[(c + 1) & 3] & 0x80000000), note: 'Can be rewritten as copysign(fabs(x), y).' },
+  { id: 'bt-rebuild', name: '(u & 0x80000000) | (u & 0x7FFFFFFF)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = (u & 0x80000000u) | (u & 0x7FFFFFFFu);', exp: (t, c) => t[c], note: 'An identity that looks like copysign(fabs(x), x).' },
+  { id: 'bt-shift', name: 'u >> 31 (sign bit)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = u >> 31u;', exp: (t, c) => t[c] >>> 31 },
+  { id: 'bt-slt', name: 'int(u) < 0 (sign test)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = uvec4(lessThan(ivec4(u), ivec4(0)));', exp: (t, c) => t[c] >>> 31, note: 'Can be rewritten as x < 0.0, which is wrong for −0 and negative NaNs.' },
+  { id: 'bt-exp', name: '(u >> 23) & 0xFF (exponent field)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = (u >> 23u) & 0xFFu;', exp: (t, c) => (t[c] >>> 23) & 255 },
+  { id: 'bt-mant', name: 'u & 0x7FFFFF (mantissa field)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = u & 0x7FFFFFu;', exp: (t, c) => t[c] & 0x7FFFFF },
+  { id: 'bt-infnan', name: '(u & 0x7F800000) == 0x7F800000 (inf or NaN)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = uvec4(equal(u & 0x7F800000u, uvec4(0x7F800000u)));', exp: (t, c) => (t[c] & 0x7F800000) === 0x7F800000 ? 1 : 0, note: 'Can become a float-class test that fast math folds to false.' },
+  { id: 'bt-isnan', name: '(u & 0x7FFFFFFF) > 0x7F800000 (NaN)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = uvec4(greaterThan(u & 0x7FFFFFFFu, uvec4(0x7F800000u)));', exp: (t, c) => (t[c] & 0x7FFFFFFF) > 0x7F800000 ? 1 : 0, note: 'Can become isnan(x).' },
+  { id: 'bt-isinf', name: '(u & 0x7FFFFFFF) == 0x7F800000 (inf)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = uvec4(equal(u & 0x7FFFFFFFu, uvec4(0x7F800000u)));', exp: (t, c) => (t[c] & 0x7FFFFFFF) === 0x7F800000 ? 1 : 0, note: 'Can become isinf(x).' },
+  { id: 'bt-iszero', name: '(u & 0x7FFFFFFF) == 0 (±0)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = uvec4(equal(u & 0x7FFFFFFFu, uvec4(0u)));', exp: (t, c) => (t[c] & 0x7FFFFFFF) === 0 ? 1 : 0, note: 'Can become x == 0.0, which is true for denormals under flush-to-zero.' },
+  { id: 'bt-iszero-uint', name: 'Same ±0 test on an RGBA32UI texture (no float anywhere)', upload: 'uint', samplerType: 'usampler2D', main: 'highp uvec4 u = texelFetch(u_tex, p, 0);\n  o = uvec4(equal(u & 0x7FFFFFFFu, uvec4(0u)));', exp: (t, c) => (t[c] & 0x7FFFFFFF) === 0 ? 1 : 0, note: 'Control for the test above: with an integer texture the compiler has no float to fold back to.' },
+  { id: 'bt-iszero-shl', name: '(u << 1) == 0 (±0, written without the sign mask)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = uvec4(equal(u << 1u, uvec4(0u)));', exp: (t, c) => (t[c] & 0x7FFFFFFF) === 0 ? 1 : 0, note: 'Same test as the mask form, in a shape that does not match the usual float idiom.' },
+  { id: 'bt-iszero-or', name: 'u == 0 || u == 0x80000000 (±0 as two equalities)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = uvec4(equal(u, uvec4(0u))) | uvec4(equal(u, uvec4(0x80000000u)));', exp: (t, c) => (t[c] & 0x7FFFFFFF) === 0 ? 1 : 0 },
+  { id: 'bt-iszero-split', name: 'exponent == 0 && mantissa == 0 (±0, split fields)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = uvec4(equal(u & 0x7F800000u, uvec4(0u))) & uvec4(equal(u & 0x7FFFFFu, uvec4(0u)));', exp: (t, c) => (t[c] & 0x7FFFFFFF) === 0 ? 1 : 0 },
+  { id: 'bt-iszero-umask', name: '(u & u_mask) == 0, mask 0x7FFFFFFF from a uniform', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = uvec4(equal(u & u_mask, uvec4(0u)));', exp: (t, c) => (t[c] & 0x7FFFFFFF) === 0 ? 1 : 0, note: 'The compiler cannot see the mask value, so it cannot recognise the idiom.' },
+  { id: 'bt-eq0', name: 'u == 0 (+0 only)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = uvec4(equal(u, uvec4(0u)));', exp: (t, c) => t[c] === 0 ? 1 : 0 },
+  { id: 'bt-denorm', name: 'exponent == 0 && mantissa != 0 (denormal)', out: 'highp uvec4 u = floatBitsToUint($F);\n  o = uvec4(equal(u & 0x7F800000u, uvec4(0u))) & uvec4(notEqual(u & 0x7FFFFFu, uvec4(0u)));', exp: (t, c) => ((t[c] & 0x7F800000) === 0 && (t[c] & 0x7FFFFF) !== 0) ? 1 : 0 },
+  { id: 'bt-eqself', name: 'floatBitsToUint(x) == floatBitsToUint(x)', out: 'o = uvec4(equal(floatBitsToUint($F), floatBitsToUint(($F).xyzw)));', exp: () => 1, note: 'Can become x == x, which is false for NaN.' },
+  { id: 'bt-seluni', name: 'u_true ? cast(x) : cast(x.wzyx)', out: 'o = u_true ? floatBitsToUint($F) : floatBitsToUint(($F).wzyx);', exp: (t, c) => t[c], note: 'The compiler can hoist the cast and select on floats.' },
+  { id: 'bt-seldyn', name: 'Per-pixel condition ? cast(x) : cast(x.wzyx)', out: 'o = (gl_FragCoord.x > -1.0) ? floatBitsToUint($F) : floatBitsToUint(($F).wzyx);', exp: (t, c) => t[c] },
+  { id: 'bt-selcomp', name: 'Per-component select between two casts', out: 'highp uvec4 a = floatBitsToUint($F), b = floatBitsToUint(($F).wzyx), r;\n  for (int i = 0; i < 4; ++i) r[i] = (a[i] >= u_zeroU) ? a[i] : b[i];\n  o = r;', exp: (t, c) => t[c] },
+
+  { g: 'Vertex stage, cast immediately' },
+  { id: 'vs-cast', name: 'VS texelFetch + cast → flat uvec4 varying', mode: 'points', vsDecl: 'flat out highp uvec4 v_u;', vsBody: 'v_u = floatBitsToUint(texelFetch(u_tex, p, 0));', fsDecl: 'flat in highp uvec4 v_u;', fsBody: 'o = v_u;' },
+  { id: 'attr-cast', name: 'FLOAT attribute → cast in VS → flat uvec4', mode: 'points', attr: 'float', vsDecl: 'in highp vec4 a_x; flat out highp uvec4 v_u;', vsBody: 'v_u = floatBitsToUint(a_x);', fsDecl: 'flat in highp uvec4 v_u;', fsBody: 'o = v_u;' },
+  { id: 'attr-uint', name: 'UNSIGNED_INT attribute (vertexAttribIPointer) control', mode: 'points', attr: 'uint', vsDecl: 'in highp uvec4 a_x; flat out highp uvec4 v_u;', vsBody: 'v_u = a_x;', fsDecl: 'flat in highp uvec4 v_u;', fsBody: 'o = v_u;', note: 'Integer path. Must pass.' },
+
+  { g: 'JavaScript side, before upload' },
+  { id: 'js-copy', name: 'new Float32Array(f32) before upload', upload: 'jsCopy', note: 'A same-type typed-array copy is a byte copy per spec, so this should pass.' },
+
+  { g: 'Extra: filtering (arithmetic in the texture unit)', extra: true },
+  { id: 'tex-linear', name: 'texture() with LINEAR at exact texel centres', linear: true, ext: 'OES_texture_float_linear', fetch: TEX_EXPR, expect: 'Filtering is arithmetic: neighbours weighted by 0 still turn NaN/inf into NaN.' },
+
+  { g: 'Extra: float ops between fetch and cast (identity under IEEE unless noted)', extra: true },
+  { id: 'mediump-var', name: 'highp fetch → mediump vec4 temporary → highp', body: 'mediump vec4 m = x; y = m;', expect: 'May legitimately be fp16.' },
+  { id: 'roundtrip', name: 'intBitsToFloat(floatBitsToInt(x))', body: 'y = intBitsToFloat(floatBitsToInt(x));' },
+  { id: 'swz', name: 'Swizzle .wzyx twice', body: 'highp vec4 t = x.wzyx; y = t.wzyx;' },
+  { id: 'negneg', name: '-(-x)', body: 'y = -(-x);' },
+  { id: 'mul1', name: 'x * 1.0 (literal)', body: 'y = x * 1.0;', note: 'Usually folded away at compile time.' },
+  { id: 'mulu1', name: 'x * u_one (uniform 1.0)', body: 'y = x * u_one;', note: 'A real multiply: flush-to-zero and NaN canonicalization show up here.' },
+  { id: 'divu1', name: 'x / u_one', body: 'y = x / u_one;' },
+  { id: 'addnz', name: 'x + u_negzero (uniform −0.0)', body: 'y = x + u_negzero;', note: 'IEEE identity for every value, −0 included.' },
+  { id: 'sub0', name: 'x − 0.0 (literal)', body: 'y = x - 0.0;' },
+  { id: 'fma', name: 'x * u_one + u_negzero (fusable)', body: 'y = x * u_one + u_negzero;' },
+  { id: 'seluni', name: 'u_true ? x : 0', body: 'y = u_true ? x : vec4(u_zero);' },
+  { id: 'seldyn', name: 'Per-pixel condition, always true ? x : 0', body: 'y = (gl_FragCoord.x > -1.0) ? x : vec4(0.0);' },
+  { id: 'selval', name: 'Value-dependent select, both arms x', body: 'for (int i = 0; i < 4; ++i) y[i] = (x[i] < u_zero) ? x[i] : x[i];' },
+  { id: 'mixb', name: 'mix(0, x, bvec4(u_true)) (selection form)', body: 'y = mix(vec4(0.0), x, bvec4(u_true));' },
+  { id: 'mixf', name: 'mix(x, 0, u_zero) (arithmetic lerp)', body: 'y = mix(x, vec4(u_zero), u_zero);', expect: 'Lerp is arithmetic: −0 → +0 is IEEE-correct here.' },
+  { id: 'minmax', name: 'max(min(x, x), x)', body: 'y = max(min(x, x), x);' },
+  { id: 'clampinf', name: 'clamp(x, −inf, +inf) from uniforms', body: 'y = clamp(x, vec4(u_ninf), vec4(u_pinf));', expect: 'GLSL leaves clamp of NaN undefined.' },
+  { id: 'dynidx', name: 'Dynamic array indexing (a[u_idx])', body: 'highp vec4 a[3]; a[0] = vec4(0.0); a[1] = x; a[2] = vec4(0.0); y = a[u_idx];' },
+  { id: 'loop', name: 'Copy inside a uniform-bound loop', body: 'y = vec4(0.0); for (int i = 0; i < u_iters; ++i) { y = x; }' },
+  { id: 'nanguard', name: 'isnan/isinf guard before a multiply', body: 'for (int i = 0; i < 4; ++i) y[i] = (isnan(x[i]) || isinf(x[i])) ? x[i] : x[i] * u_one;', note: 'Fast-math compilers may assume no NaN/inf and drop the guard.' },
+  { id: 'selfeq', name: 'Mask with equal(x, x)', body: 'y = mix(vec4(0.0), x, equal(x, x));', expect: 'Strict IEEE gives NaN → 0. NaNs surviving means x == x was folded to true.' },
+
+  { g: 'Extra: float varyings and attributes cast later', extra: true },
+  { id: 'vs-flat', name: 'VS texelFetch → flat vec4 varying → cast in FS', mode: 'points', vsDecl: 'flat out highp vec4 v_x;', vsBody: 'v_x = texelFetch(u_tex, p, 0);', fsDecl: 'flat in highp vec4 v_x;', fsBody: 'o = floatBitsToUint(v_x);' },
+  { id: 'vs-smooth', name: 'VS texelFetch → smooth vec4 varying → cast in FS', mode: 'points', vsDecl: 'out highp vec4 v_x;', vsBody: 'v_x = texelFetch(u_tex, p, 0);', fsDecl: 'in highp vec4 v_x;', fsBody: 'o = floatBitsToUint(v_x);', note: 'Interpolation hardware may do arithmetic even for points.' },
+  { id: 'attr-flat', name: 'FLOAT attribute → flat vec4 varying → cast in FS', mode: 'points', attr: 'float', vsDecl: 'in highp vec4 a_x; flat out highp vec4 v_x;', vsBody: 'v_x = a_x;', fsDecl: 'flat in highp vec4 v_x;', fsBody: 'o = floatBitsToUint(v_x);' },
+
+  { g: 'Extra: JavaScript side (values read out as JS Numbers)', extra: true },
+  { id: 'js-numbers', name: 'Float32Array built from Array.from(f32)', upload: 'jsNumbers', expect: 'Values pass through JS Numbers, so the engine may canonicalize NaN payloads.' },
+
+  { g: 'Extra: classification (does the compiler honour NaN, inf and denormals?)', extra: true },
+  { id: 'cls', name: 'isnan / isinf / x==x / x==0.0 on the fetched value', channels: 1, compare: 'classify', main: 'highp float v = texelFetch(u_tex, p, 0).r;\n  o = uvec4(isnan(v) ? 1u : 0u, isinf(v) ? 1u : 0u, (v == v) ? 1u : 0u, (v == 0.0) ? 1u : 0u);', note: 'denorm with x==0.0 true means comparisons flush denormals.' },
+  { id: 'cls-mul', name: 'Same, after v * u_one', channels: 1, compare: 'classify', main: 'highp float v = texelFetch(u_tex, p, 0).r * u_one;\n  o = uvec4(isnan(v) ? 1u : 0u, isinf(v) ? 1u : 0u, (v == v) ? 1u : 0u, (v == 0.0) ? 1u : 0u);' },
+];
+const VARIANTS = []; let curG = '', curX = false;
+for (const r of RAW) { if (!r.id) { curG = r.g; curX = !!r.extra; continue; } VARIANTS.push(Object.assign({ g: curG, extra: curX, channels: 4, mode: 'frag', upload: 'teximage' }, r)); }
+const shown = () => VARIANTS.filter(v => !v.extra || $('#extra').checked);
+
+/* ---------- shader sources ---------- */
+const FSQ_VS = `#version 300 es
+void main() {
+  vec2 q = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  gl_Position = vec4(q * 2.0 - 1.0, 0.0, 1.0);
+}`;
+const UNIFORMS = `uniform highp vec2 u_size;
+uniform highp float u_one, u_zero, u_negzero, u_pinf, u_ninf;
+uniform bool u_true;
+uniform int u_idx, u_iters;
+uniform highp uint u_zeroU, u_mask;`;
+function fragSrc(v) {
+  const sp = v.samplerPrec === undefined ? 'highp ' : (v.samplerPrec ? v.samplerPrec + ' ' : '');
+  const F = v.fetch || 'texelFetch(u_tex, p, 0)';
+  const body = v.main ? v.main
+    : !v.body ? (v.out || 'o = floatBitsToUint($F);').split('$F').join(F)   // core: cast straight from the fetch
+    : `highp vec4 x = ${F};
+  highp vec4 y = x;
+  ${v.body}
+  o = floatBitsToUint(y);`;
+  return `#version 300 es
+precision highp float;
+precision highp int;
+uniform ${sp}${v.samplerType || 'sampler2D'} u_tex;
+${UNIFORMS}
+out highp uvec4 o;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  ${body}
+}`;
+}
+function ptsVS(v) {
+  return `#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D u_tex;
+uniform ivec2 u_dim;
+${v.vsDecl}
+void main() {
+  int id = gl_VertexID;
+  ivec2 p = ivec2(id % u_dim.x, id / u_dim.x);
+  gl_Position = vec4((vec2(p) + 0.5) / vec2(u_dim) * 2.0 - 1.0, 0.0, 1.0);
+  gl_PointSize = 1.0;
+  ${v.vsBody}
+}`;
+}
+function ptsFS(v) {
+  return `#version 300 es
+precision highp float;
+precision highp int;
+${v.fsDecl}
+out highp uvec4 o;
+void main() {
+  ${v.fsBody}
+}`;
+}
+const sources = v => v.mode === 'points' ? [ptsVS(v), ptsFS(v)] : [FSQ_VS, fragSrc(v)];
+
+/* ---------- GL setup ---------- */
+const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+const gl = canvas.getContext('webgl2', { antialias: false, depth: false, stencil: false, alpha: true, preserveDrawingBuffer: false });
+const progCache = new Map();
+function compile(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { const log = gl.getShaderInfoLog(s); gl.deleteShader(s); throw new Error((type === gl.VERTEX_SHADER ? 'VS' : 'FS') + ' compile failed: ' + log); }
+  return s;
+}
+function getProgram(v) {
+  if (progCache.has(v.id)) return progCache.get(v.id);
+  const [vs, fs] = sources(v);
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, vs)); gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+  gl.bindAttribLocation(p, 0, 'a_x'); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('Link failed: ' + gl.getProgramInfoLog(p));
+  progCache.set(v.id, p); return p;
+}
+
+const FMT = { 1: ['R32F', 'RED'], 2: ['RG32F', 'RG'], 3: ['RGB32F', 'RGB'], 4: ['RGBA32F', 'RGBA'] };
+function upload(v, data, W, H) {
+  const tgt = v.array ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D;
+  const t = gl.createTexture(); gl.bindTexture(tgt, t);
+  // NOTE: always a view on the same bytes. Never read elements out of it in JS.
+  const f32 = new Float32Array(data.buffer, data.byteOffset, data.length);
+  const [ifn, fn] = FMT[v.channels];
+  let ifmt = gl[ifn], fmt = gl[fn], type = gl.FLOAT, src = f32;
+  if (v.upload === 'uint') { ifmt = gl.RGBA32UI; fmt = gl.RGBA_INTEGER; type = gl.UNSIGNED_INT; src = data; }
+  if (v.upload === 'jsCopy') src = new Float32Array(f32);
+  if (v.upload === 'jsNumbers') src = new Float32Array(Array.from(f32));
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  if (v.upload === 'storage') { gl.texStorage2D(tgt, 1, ifmt, W, H); gl.texSubImage2D(tgt, 0, 0, 0, W, H, fmt, type, src); }
+  else if (v.upload === 'pbo') {
+    const b = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, b); gl.bufferData(gl.PIXEL_UNPACK_BUFFER, data, gl.STREAM_DRAW);
+    gl.texImage2D(tgt, 0, ifmt, W, H, 0, fmt, type, 0); gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null); gl.deleteBuffer(b);
+  }
+  else if (v.upload === 'array') { gl.texStorage3D(tgt, 1, ifmt, W, H, 1); gl.texSubImage3D(tgt, 0, 0, 0, 0, W, H, 1, fmt, type, src); }
+  else gl.texImage2D(tgt, 0, ifmt, W, H, 0, fmt, type, src);
+  const f = v.linear ? gl.LINEAR : gl.NEAREST;
+  gl.texParameteri(tgt, gl.TEXTURE_MIN_FILTER, f); gl.texParameteri(tgt, gl.TEXTURE_MAG_FILTER, f);
+  gl.texParameteri(tgt, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(tgt, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return [t, tgt];
+}
+
+let vao = null;
+function runVariant(v, data, W, H, out) {
+  const p = getProgram(v);
+  if (!vao) vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.activeTexture(gl.TEXTURE0);
+  const outTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, outTex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, W, H); gl.bindTexture(gl.TEXTURE_2D, null);
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex, 0);
+  const cleanup = () => { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fb); gl.deleteTexture(outTex); };
+  try {
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('RGBA32UI framebuffer incomplete');
+    gl.viewport(0, 0, W, H); gl.disable(gl.BLEND); gl.disable(gl.DITHER);
+    gl.clearBufferuiv(gl.COLOR, 0, new Uint32Array([SENT, SENT, SENT, SENT]));
+    let tex = null, buf = null;
+    if (!v.attr) tex = upload(v, data, W, H);
+    else {
+      buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      if (v.attr === 'uint') gl.vertexAttribIPointer(0, 4, gl.UNSIGNED_INT, 0, 0); else gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+    }
+    gl.useProgram(p);
+    const L = n => gl.getUniformLocation(p, n);
+    gl.uniform1i(L('u_tex'), 0); gl.uniform2f(L('u_size'), W, H); gl.uniform2i(L('u_dim'), W, H);
+    gl.uniform1f(L('u_one'), 1); gl.uniform1f(L('u_zero'), 0); gl.uniform1f(L('u_negzero'), -0);
+    gl.uniform1f(L('u_pinf'), Infinity); gl.uniform1f(L('u_ninf'), -Infinity);
+    gl.uniform1i(L('u_true'), 1); gl.uniform1i(L('u_idx'), 1); gl.uniform1i(L('u_iters'), 3); gl.uniform1ui(L('u_zeroU'), 0); gl.uniform1ui(L('u_mask'), 0x7FFFFFFF);
+    if (v.mode === 'points') gl.drawArrays(gl.POINTS, 0, W * H); else gl.drawArrays(gl.TRIANGLES, 0, 3);
+    out = out && out.length === W * H * 4 ? out : new Uint32Array(W * H * 4);
+    gl.readPixels(0, 0, W, H, gl.RGBA_INTEGER, gl.UNSIGNED_INT, out);
+    if (tex) { gl.bindTexture(tex[1], null); gl.deleteTexture(tex[0]); }
+    if (buf) { gl.disableVertexAttribArray(0); gl.bindBuffer(gl.ARRAY_BUFFER, null); gl.deleteBuffer(buf); }
+    const err = gl.getError();
+    if (err) throw new Error('GL error 0x' + err.toString(16));
+    return out;
+  } finally { cleanup(); }
+}
+
+function compare(v, data, out, W, H, nValid, st, base) {
+  const c = v.channels, tex = W * H;
+  for (let t = 0; t < tex; t++) {
+    for (let ch = 0; ch < c; ch++) {
+      const di = t * c + ch; if (di >= nValid) return;
+      const i = data[di];
+      if (v.compare === 'classify') {
+        const f = [out[t * 4], out[t * 4 + 1], out[t * 4 + 2], out[t * 4 + 3]];
+        const e = classifyEff(i, f); record(st, i, e, e ? hex(i) : null);
+      } else if (v.exp) {
+        const o = out[t * 4 + ch], tb = t * 4;
+        const e = v.exp([data[tb], data[tb + 1], data[tb + 2], data[tb + 3]], ch) >>> 0;
+        if (e === o) record(st, i, null);
+        else if (o === SENT) record(st, i, 'not written (sentinel left in target)', hex(i));
+        else if (e <= 1 && o <= 1) record(st, i, `${cat(i)} input: got ${o}, expected ${e}`, hex(i));
+        else record(st, i, `${cat(i)} input: wrong result`, `${hex(i)}: got ${hex(o)}, want ${hex(e)}`);
+      } else {
+        const o = out[t * 4 + ch];
+        if (i === o) record(st, i, null); else record(st, i, effectOf(i, o), `${hex(i)} → ${hex(o)}`);
+      }
+    }
+  }
+}
+
+function layout(v, N) { const W = 256, H = Math.ceil(N / (W * v.channels)); return [W, H]; }
+
+/* ---------- rendering ---------- */
+function statusOf(v, st, err, skip) {
+  if (skip) return 'SKIP'; if (err) return 'ERROR';
+  if (!st) return 'PENDING';
+  return st.bad === 0 ? 'PASS' : (v.expect ? 'DIFFERS' : 'FAIL');
+}
+function catSummary(st) { return CATS.filter(c => st.cats[c] && st.cats[c].bad).map(c => `${c} ${st.cats[c].bad.toLocaleString()}/${st.cats[c].n.toLocaleString()}`).join(' · '); }
+function effectsList(st) {
+  return Object.entries(st.effects).sort((a, b) => b[1].n - a[1].n)
+    .map(([l, e]) => `<li><b>${e.n.toLocaleString()}</b> × ${esc(l)}<div class="note mono">${e.ex.map(esc).join(', ')}</div></li>`).join('');
+}
+const results = new Map();
+function rowHTML(v) {
+  const r = results.get(v.id) || {};
+  const st = r.st, s = statusOf(v, st, r.err, r.skip);
+  const [vs, fs] = sources(v);
+  const shader = `<details><summary>Shader source</summary><pre>${esc(v.mode === 'points' ? vs + '\n\n' + fs : fs)}</pre></details>`;
+  let detail = '';
+  if (r.err) detail = `<div class="note">${esc(r.err)}</div>`;
+  else if (r.skip) detail = `<div class="note">${esc(r.skip)}</div>`;
+  else if (st && st.bad) detail = `<details open><summary>What happened</summary><ul>${effectsList(st)}</ul></details>`;
+  return `<td><div>${v.extra ? '<span class="tag">extra</span> ' : ''}${esc(v.name)}</div>${v.note ? `<div class="note">${esc(v.note)}</div>` : ''}${v.expect ? `<div class="note">Expected: ${esc(v.expect)}</div>` : ''}</td>
+<td><span class="st ${s}">${s}</span></td>
+<td class="mono">${st ? `${st.bad.toLocaleString()} / ${st.total.toLocaleString()}` : ''}</td>
+<td>${st ? esc(catSummary(st)) : ''}</td>
+<td>${detail}${shader}</td>`;
+}
+function renderTable() {
+  let g = '', html = '';
+  for (const v of shown()) {
+    if (v.g !== g) { g = v.g; html += `<tr class="grp"><td colspan="5">${esc(g)}</td></tr>`; }
+    html += `<tr id="row-${v.id}">${rowHTML(v)}</tr>`;
+  }
+  $('#rows').innerHTML = html;
+}
+function updateRow(v) { const tr = document.getElementById('row-' + v.id); if (tr) tr.innerHTML = rowHTML(v); }
+
+/* ---------- device info ---------- */
+let infoLines = [];
+function collectInfo() {
+  const L = [['User agent', navigator.userAgent], ['GL_VENDOR', gl.getParameter(gl.VENDOR)], ['GL_RENDERER', gl.getParameter(gl.RENDERER)]];
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  if (dbg) L.push(['Unmasked vendor', gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL)], ['Unmasked renderer', gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)]);
+  else L.push(['Unmasked renderer', 'not exposed by this browser']);
+  for (const [st, sn] of [[gl.VERTEX_SHADER, 'VS'], [gl.FRAGMENT_SHADER, 'FS']])
+    for (const [pt, pn] of [[gl.HIGH_FLOAT, 'highp'], [gl.MEDIUM_FLOAT, 'mediump'], [gl.LOW_FLOAT, 'lowp']]) {
+      const f = gl.getShaderPrecisionFormat(st, pt);
+      L.push([`${sn} ${pn} float`, `range ±2^${f.rangeMax} (min 2^-${f.rangeMin}), ${f.precision} mantissa bits`]);
+    }
+  L.push(['OES_texture_float_linear', gl.getExtension('OES_texture_float_linear') ? 'yes' : 'no']);
+  L.push(['MAX_TEXTURE_SIZE', gl.getParameter(gl.MAX_TEXTURE_SIZE)]);
+  infoLines = L;
+  $('#info').innerHTML = L.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+}
+
+/* ---------- report ---------- */
+function buildReport() {
+  const lines = ['Float texture bit-preservation test' + ($('#extra').checked ? ' (core + extra)' : ' (core only)'), ...infoLines.map(([k, v]) => `${k}: ${v}`), ''];
+  for (const v of VARIANTS) {
+    const r = results.get(v.id); if (!r) continue;
+    const s = statusOf(v, r.st, r.err, r.skip);
+    lines.push(`[${s}] ${v.id} — ${v.name}`);
+    if (r.err) lines.push('    ' + r.err.split('\n')[0]);
+    if (r.skip) lines.push('    ' + r.skip);
+    if (r.st && r.st.bad) {
+      lines.push(`    ${r.st.bad}/${r.st.total} mismatched; ${catSummary(r.st)}`);
+      for (const [l, e] of Object.entries(r.st.effects).sort((a, b) => b[1].n - a[1].n)) lines.push(`    ${e.n} × ${l}  e.g. ${e.ex[0]}`);
+    }
+  }
+  if (sweepSummary) lines.push('', sweepSummary);
+  $('#report').value = lines.join('\n');
+}
+
+/* ---------- run all ---------- */
+const frame = () => new Promise(r => requestAnimationFrame(() => r()));
+let busy = false;
+async function runAll() {
+  if (busy) return; busy = true; $('#runAll').disabled = true; $('#swRun').disabled = true;
+  const N = 65536, pats = buildPatterns(N);
+  results.clear(); renderTable();
+  const list = shown(); let i = 0;
+  for (const v of list) {
+    i++; $('#status').textContent = `Running ${i} of ${list.length}: ${v.name}`;
+    await frame();
+    const r = {};
+    try {
+      if (v.ext && !gl.getExtension(v.ext)) r.skip = `${v.ext} not supported`;
+      else {
+        const [W, H] = layout(v, N);
+        const data = new Uint32Array(W * H * v.channels); data.set(pats);
+        const out = runVariant(v, data, W, H);
+        r.st = newStats(); compare(v, data, out, W, H, N, r.st);
+      }
+    } catch (e) { r.err = String(e && e.message || e); }
+    results.set(v.id, r); updateRow(v);
+  }
+  const counts = {}; for (const v of list) { const r = results.get(v.id); const s = statusOf(v, r.st, r.err, r.skip); counts[s] = (counts[s] || 0) + 1; }
+  $('#status').textContent = 'Done: ' + Object.entries(counts).map(([k, c]) => `${c} ${k.toLowerCase()}`).join(', ') + '.';
+  buildReport();
+  busy = false; $('#runAll').disabled = false; $('#swRun').disabled = false;
+}
+
+/* ---------- sweep ---------- */
+let stopSweep = false, sweepSummary = '';
+async function runSweep() {
+  if (busy) return;
+  const v = VARIANTS.find(x => x.id === $('#swVar').value);
+  const from = parseInt($('#swFrom').value, 16), to = parseInt($('#swTo').value, 16);
+  if (!(from >= 0 && to <= 0xFFFFFFFF && to >= from)) { $('#sweepOut').textContent = 'Give a valid hex range, From ≤ To, within 00000000–FFFFFFFF.'; return; }
+  if (v.ext && !gl.getExtension(v.ext)) { $('#sweepOut').textContent = `${v.ext} is not supported on this device.`; return; }
+  busy = true; stopSweep = false;
+  $('#runAll').disabled = $('#swRun').disabled = true; $('#swStop').disabled = false;
+  const total = to - from + 1, CH = 1 << 20;
+  const W = 1024, H = Math.ceil(CH / (W * v.channels));
+  const data = new Uint32Array(W * H * v.channels); let out = null;
+  const st = newStats(); const t0 = performance.now();
+  let done = 0, err = null;
+  try {
+    while (done < total && !stopSweep) {
+      const n = Math.min(CH, total - done), base = from + done;
+      data.fill(0); for (let k = 0; k < n; k++) data[k] = (base + k) >>> 0;
+      out = runVariant(v, data, W, H, out);
+      compare(v, data, out, W, H, n, st);
+      done += n;
+      $('#swProg').value = done / total;
+      $('#sweepOut').innerHTML = sweepHTML(v, st, from, from + done - 1, done < total, performance.now() - t0);
+      await frame();
+    }
+  } catch (e) { err = String(e && e.message || e); }
+  const end = from + done - 1;
+  $('#sweepOut').innerHTML = err ? `<span class="st ERROR">ERROR</span> ${esc(err)}` : sweepHTML(v, st, from, end, false, performance.now() - t0, stopSweep);
+  sweepSummary = `Sweep ${v.id} over ${hex(from)}–${hex(end)}${stopSweep ? ' (stopped early)' : ''}: ${err ? 'ERROR ' + err : `${st.bad}/${st.total} mismatched; ${catSummary(st)}`}` +
+    (st.bad ? '\n' + Object.entries(st.effects).sort((a, b) => b[1].n - a[1].n).map(([l, e]) => `    ${e.n} × ${l}  e.g. ${e.ex[0]}`).join('\n') : '');
+  buildReport();
+  busy = false; $('#runAll').disabled = $('#swRun').disabled = false; $('#swStop').disabled = true;
+}
+function sweepHTML(v, st, a, b, running, ms, stopped) {
+  const s = st.bad === 0 ? 'PASS' : (v.expect ? 'DIFFERS' : 'FAIL');
+  return `<div><span class="st ${s}">${running ? 'RUNNING' : s}${stopped ? ' (stopped)' : ''}</span> ${esc(v.name)} over <code>${hex(a)}</code>–<code>${hex(b)}</code>: ${st.bad.toLocaleString()} of ${st.total.toLocaleString()} mismatched, ${(ms / 1000).toFixed(1)} s.</div>` +
+    (st.bad ? `<div>${esc(catSummary(st))}</div><ul>${effectsList(st)}</ul>` : '');
+}
+
+/* ---------- wire up ---------- */
+if (!gl) {
+  $('#status').textContent = 'WebGL2 is not available in this browser.';
+  $('#runAll').disabled = $('#swRun').disabled = true;
+} else {
+  collectInfo(); renderTable();
+  const fillSweep = () => { const cur = $('#swVar').value; $('#swVar').innerHTML = shown().map(v => `<option value="${esc(v.id)}"${v.id === 'base' ? ' selected' : ''}>${esc(v.g)}: ${esc(v.name)}</option>`).join(''); if (cur && shown().some(v => v.id === cur)) $('#swVar').value = cur; };
+  fillSweep();
+  $('#extra').addEventListener('change', () => { if (!busy) { renderTable(); fillSweep(); } else $('#extra').checked = !$('#extra').checked; });
+  $('#swPreset').addEventListener('change', e => { const [a, b] = e.target.value.split('-'); $('#swFrom').value = a; $('#swTo').value = b; });
+  $('#runAll').addEventListener('click', runAll);
+  $('#swRun').addEventListener('click', runSweep);
+  $('#swStop').addEventListener('click', () => { stopSweep = true; });
+  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); $('#status').textContent = 'WebGL context lost. Reload the page.'; });
+}
+$('#copy').addEventListener('click', async () => {
+  const ta = $('#report');
+  try { await navigator.clipboard.writeText(ta.value); $('#copyMsg').textContent = 'Copied.'; }
+  catch { ta.focus(); ta.select(); $('#copyMsg').textContent = 'Clipboard blocked here. The text is selected, so copy it manually.'; }
+});
+}
+</script>
+</body>
+</html>
